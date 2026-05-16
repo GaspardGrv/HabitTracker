@@ -1,0 +1,1169 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <meta name="apple-mobile-web-app-capable" content="yes">
+    <meta name="apple-mobile-web-app-status-bar-style" content="default">
+    <meta name="theme-color" content="#3B82F6">
+    <title>Habit Tracker</title>
+    <script crossorigin src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+    <script crossorigin src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+    <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <style>
+        /* Mobile-specific improvements */
+        * {
+            -webkit-tap-highlight-color: transparent;
+        }
+        
+        body {
+            touch-action: manipulation;
+            -webkit-font-smoothing: antialiased;
+        }
+        
+        /* Smooth scrolling */
+        html {
+            scroll-behavior: smooth;
+        }
+        
+        /* Better touch targets */
+        button, input, .clickable {
+            min-height: 44px;
+            min-width: 44px;
+        }
+        
+        /* Custom scrollbar for modal */
+        .custom-scrollbar::-webkit-scrollbar {
+            width: 8px;
+        }
+        
+        .custom-scrollbar::-webkit-scrollbar-track {
+            background: #f1f1f1;
+            border-radius: 4px;
+        }
+        
+        .custom-scrollbar::-webkit-scrollbar-thumb {
+            background: #888;
+            border-radius: 4px;
+        }
+        
+        .custom-scrollbar::-webkit-scrollbar-thumb:hover {
+            background: #555;
+        }
+    </style>
+</head>
+<body>
+    <div id="root"></div>
+    
+    <script type="text/babel">
+        const { useState, useEffect } = React;
+
+        // Default habit definitions with target frequencies per week
+        const DEFAULT_HABITS = [
+            { id: 'running', name: 'Running', icon: '🏃', target: 3 },
+            { id: 'cycling', name: 'Cycling', icon: '🚴', target: 2 },
+            { id: 'weightlifting', name: 'Weight Lifting', icon: '🏋️', target: 3 },
+            { id: 'grandmother', name: 'Calling Grandmother', icon: '📞', target: 2 },
+            { id: 'reading', name: 'Reading a Book', icon: '📚', target: 5 },
+            { id: 'chess', name: 'Playing 1 Hour Chess', icon: '♟️', target: 4 }
+        ];
+        
+        // Load habits from storage or use defaults
+        const loadHabits = () => {
+            const stored = localStorage.getItem('habits-config');
+            return stored ? JSON.parse(stored) : DEFAULT_HABITS;
+        };
+        
+        // Save habits to storage
+        const saveHabits = (habits) => {
+            localStorage.setItem('habits-config', JSON.stringify(habits));
+        };
+
+        // Storage helper functions
+        const StorageHelper = {
+            // Save completion data for a specific date (includes completions and notes)
+            saveDay: (date, data) => {
+                const key = `habit-${date}`;
+                localStorage.setItem(key, JSON.stringify(data));
+            },
+            
+            // Load completion data for a specific date (includes completions and notes)
+            loadDay: (date) => {
+                const key = `habit-${date}`;
+                const data = localStorage.getItem(key);
+                if (!data) return { completions: {}, notes: {} };
+                
+                const parsed = JSON.parse(data);
+                // Handle old format (just completions object)
+                if (!parsed.completions && !parsed.notes) {
+                    return { completions: parsed, notes: {} };
+                }
+                return parsed;
+            },
+            
+            // Get all dates with data in a date range
+            getDateRange: (startDate, endDate) => {
+                const dates = [];
+                const current = new Date(startDate);
+                const end = new Date(endDate);
+                
+                while (current <= end) {
+                    const dateStr = current.toISOString().split('T')[0];
+                    dates.push(dateStr);
+                    current.setDate(current.getDate() + 1);
+                }
+                
+                return dates;
+            },
+            
+            // Load data for multiple dates
+            loadDateRange: (startDate, endDate) => {
+                const dates = StorageHelper.getDateRange(startDate, endDate);
+                const data = {};
+                
+                dates.forEach(date => {
+                    data[date] = StorageHelper.loadDay(date);
+                });
+                
+                return data;
+            }
+        };
+
+        // Date helper functions
+        const DateHelper = {
+            // Format date as YYYY-MM-DD
+            formatDate: (date) => {
+                return date.toISOString().split('T')[0];
+            },
+            
+            // Get start of week (Monday)
+            getWeekStart: (date) => {
+                const d = new Date(date);
+                const day = d.getDay();
+                const diff = d.getDate() - day + (day === 0 ? -6 : 1);
+                return new Date(d.setDate(diff));
+            },
+            
+            // Get end of week (Sunday)
+            getWeekEnd: (date) => {
+                const start = DateHelper.getWeekStart(date);
+                const end = new Date(start);
+                end.setDate(start.getDate() + 6);
+                return end;
+            },
+            
+            // Get start of month
+            getMonthStart: (date) => {
+                return new Date(date.getFullYear(), date.getMonth(), 1);
+            },
+            
+            // Get end of month
+            getMonthEnd: (date) => {
+                return new Date(date.getFullYear(), date.getMonth() + 1, 0);
+            },
+            
+            // Format date for display
+            formatDisplay: (date) => {
+                return date.toLocaleDateString('en-US', { 
+                    weekday: 'short', 
+                    year: 'numeric', 
+                    month: 'short', 
+                    day: 'numeric' 
+                });
+            }
+        };
+
+        // Analytics calculator
+        const Analytics = {
+            // Calculate completion rate for a habit over a date range
+            calculateCompletionRate: (habitId, dateData) => {
+                const dates = Object.keys(dateData);
+                if (dates.length === 0) return 0;
+                
+                const completed = dates.filter(date => {
+                    const dayData = dateData[date];
+                    const completions = dayData.completions || dayData;
+                    return completions[habitId];
+                }).length;
+                return Math.round((completed / dates.length) * 100);
+            },
+            
+            // Calculate current streak for a habit
+            calculateStreak: (habitId, dateData) => {
+                const dates = Object.keys(dateData).sort().reverse();
+                let streak = 0;
+                
+                for (const date of dates) {
+                    const dayData = dateData[date];
+                    const completions = dayData.completions || dayData;
+                    if (completions[habitId]) {
+                        streak++;
+                    } else {
+                        break;
+                    }
+                }
+                
+                return streak;
+            },
+            
+            // Calculate target achievement (actual vs target frequency)
+            calculateTargetAchievement: (habitId, target, dateData) => {
+                const dates = Object.keys(dateData);
+                const weeks = dates.length / 7;
+                const expectedCompletions = Math.round(target * weeks);
+                const actualCompletions = dates.filter(date => {
+                    const dayData = dateData[date];
+                    const completions = dayData.completions || dayData;
+                    return completions[habitId];
+                }).length;
+                
+                return {
+                    actual: actualCompletions,
+                    expected: expectedCompletions,
+                    percentage: expectedCompletions > 0 
+                        ? Math.round((actualCompletions / expectedCompletions) * 100)
+                        : 0
+                };
+            },
+            
+            // Get completion counts by day of week
+            getWeekdayPattern: (habitId, dateData) => {
+                const pattern = { 0: 0, 1: 0, 2: 0, 3: 0, 4: 0, 5: 0, 6: 0 };
+                const counts = { 0: 0, 1: 0, 2: 0, 3: 0, 4: 0, 5: 0, 6: 0 };
+                
+                Object.keys(dateData).forEach(dateStr => {
+                    const date = new Date(dateStr);
+                    const day = date.getDay();
+                    counts[day]++;
+                    const dayData = dateData[dateStr];
+                    const completions = dayData.completions || dayData;
+                    if (completions[habitId]) {
+                        pattern[day]++;
+                    }
+                });
+                
+                return pattern;
+            }
+        };
+
+        // Toggle Button Component with Notes
+        const ToggleButton = ({ habit, completed, note, onToggle, onNoteChange }) => {
+            const [showNoteInput, setShowNoteInput] = useState(false);
+            const [noteText, setNoteText] = useState(note || '');
+
+            const handleNoteBlur = () => {
+                onNoteChange(noteText);
+                setShowNoteInput(false);
+            };
+
+            const handleToggleClick = (e) => {
+                e.stopPropagation();
+                onToggle();
+            };
+
+            return (
+                <div className="bg-white rounded-xl shadow-sm border-2 transition-all"
+                    style={{ borderColor: completed ? '#10b981' : '#e5e7eb' }}
+                >
+                    <div 
+                        className="flex items-center justify-between p-4 active:bg-gray-50 transition-colors"
+                        onClick={handleToggleClick}
+                    >
+                        <div className="flex items-center space-x-3 flex-1 min-w-0">
+                            <span className="text-3xl sm:text-4xl flex-shrink-0">{habit.icon}</span>
+                            <div className="flex-1 min-w-0">
+                                <h3 className="font-semibold text-gray-800 text-base sm:text-lg truncate">{habit.name}</h3>
+                                <p className="text-xs sm:text-sm text-gray-500">Target: {habit.target}x/week</p>
+                            </div>
+                        </div>
+                        <div className="flex items-center space-x-2 sm:space-x-3 flex-shrink-0">
+                            <div 
+                                className="w-14 h-7 sm:w-16 sm:h-8 rounded-full transition-all relative"
+                                style={{ backgroundColor: completed ? '#10b981' : '#d1d5db' }}
+                            >
+                                <div 
+                                    className="absolute top-0.5 sm:top-1 w-6 h-6 bg-white rounded-full shadow transition-all"
+                                    style={{ left: completed ? '30px' : '4px' }}
+                                />
+                            </div>
+                            <span className={`font-medium text-sm hidden sm:inline ${completed ? 'text-green-600' : 'text-gray-400'}`}>
+                                {completed ? 'Done' : 'Not Done'}
+                            </span>
+                        </div>
+                    </div>
+                    
+                    {/* Notes Section */}
+                    <div className="px-4 pb-4 border-t border-gray-100">
+                        {!showNoteInput ? (
+                            <div 
+                                className="flex items-center justify-between py-3 active:bg-gray-50 rounded px-2 -mx-2 transition-colors"
+                                onClick={(e) => {
+                                    e.stopPropagation();
+                                    setShowNoteInput(true);
+                                }}
+                            >
+                                <span className="text-sm text-gray-600 flex-1 min-w-0">
+                                    {noteText ? (
+                                        <span className="break-words">📝 {noteText}</span>
+                                    ) : (
+                                        <span className="text-gray-400">+ Add note...</span>
+                                    )}
+                                </span>
+                            </div>
+                        ) : (
+                            <div className="py-2" onClick={(e) => e.stopPropagation()}>
+                                <input
+                                    type="text"
+                                    value={noteText}
+                                    onChange={(e) => setNoteText(e.target.value)}
+                                    onBlur={handleNoteBlur}
+                                    onKeyDown={(e) => {
+                                        if (e.key === 'Enter') handleNoteBlur();
+                                        if (e.key === 'Escape') {
+                                            setNoteText(note || '');
+                                            setShowNoteInput(false);
+                                        }
+                                    }}
+                                    placeholder="Add a note..."
+                                    className="w-full px-3 py-3 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500 text-sm sm:text-base"
+                                    autoFocus
+                                />
+                                <p className="text-xs text-gray-500 mt-1">Tap outside to save</p>
+                            </div>
+                        )}
+                    </div>
+                </div>
+            );
+        };
+
+        // Daily Tracker Component
+        const DailyTracker = ({ currentDate, onDateChange, habits }) => {
+            const [dayData, setDayData] = useState({ completions: {}, notes: {} });
+            const [showDatePicker, setShowDatePicker] = useState(false);
+            const dateStr = DateHelper.formatDate(currentDate);
+
+            // Load data when date changes
+            useEffect(() => {
+                const data = StorageHelper.loadDay(dateStr);
+                setDayData(data);
+            }, [dateStr]);
+
+            // Handle toggle
+            const handleToggle = (habitId) => {
+                const newData = {
+                    completions: {
+                        ...dayData.completions,
+                        [habitId]: !dayData.completions[habitId]
+                    },
+                    notes: dayData.notes
+                };
+                setDayData(newData);
+                StorageHelper.saveDay(dateStr, newData);
+            };
+
+            // Handle note change
+            const handleNoteChange = (habitId, note) => {
+                const newData = {
+                    completions: dayData.completions,
+                    notes: {
+                        ...dayData.notes,
+                        [habitId]: note
+                    }
+                };
+                setDayData(newData);
+                StorageHelper.saveDay(dateStr, newData);
+            };
+
+            // Navigate to previous day
+            const previousDay = () => {
+                const newDate = new Date(currentDate);
+                newDate.setDate(newDate.getDate() - 1);
+                onDateChange(newDate);
+            };
+
+            // Navigate to next day
+            const nextDay = () => {
+                const newDate = new Date(currentDate);
+                newDate.setDate(newDate.getDate() + 1);
+                onDateChange(newDate);
+            };
+
+            // Go to today
+            const goToToday = () => {
+                onDateChange(new Date());
+                setShowDatePicker(false);
+            };
+
+            // Handle date picker change
+            const handleDatePickerChange = (e) => {
+                const selectedDate = new Date(e.target.value + 'T00:00:00');
+                onDateChange(selectedDate);
+                setShowDatePicker(false);
+            };
+
+            // Calculate completion summary
+            const completedCount = habits.filter(h => dayData.completions[h.id]).length;
+            const totalCount = habits.length;
+            const completionPercentage = Math.round((completedCount / totalCount) * 100);
+
+            return (
+                <div className="space-y-4 sm:space-y-6 pb-4">
+                    {/* Date Navigation */}
+                    <div className="bg-white rounded-xl sm:rounded-lg shadow-sm p-4">
+                        <div className="flex items-center justify-between mb-4 gap-2">
+                            <button
+                                onClick={previousDay}
+                                className="px-3 sm:px-4 py-2 sm:py-2 bg-gray-100 active:bg-gray-200 rounded-lg font-medium transition-colors text-sm sm:text-base flex-shrink-0"
+                            >
+                                ←
+                            </button>
+                            <div className="text-center flex-1 min-w-0">
+                                <h2 className="text-lg sm:text-2xl font-bold text-gray-800 truncate">
+                                    {currentDate.toLocaleDateString('en-US', { 
+                                        month: 'short', 
+                                        day: 'numeric',
+                                        year: currentDate.getFullYear() !== new Date().getFullYear() ? 'numeric' : undefined
+                                    })}
+                                </h2>
+                                <div className="flex flex-wrap space-x-2 mt-2 justify-center text-xs sm:text-sm">
+                                    <button
+                                        onClick={goToToday}
+                                        className="text-blue-600 active:text-blue-700 px-2 py-1"
+                                    >
+                                        Today
+                                    </button>
+                                    <span className="text-gray-300">|</span>
+                                    <button
+                                        onClick={() => setShowDatePicker(!showDatePicker)}
+                                        className="text-blue-600 active:text-blue-700 px-2 py-1"
+                                    >
+                                        📅 Pick Date
+                                    </button>
+                                </div>
+                                {showDatePicker && (
+                                    <div className="mt-3">
+                                        <input
+                                            type="date"
+                                            value={DateHelper.formatDate(currentDate)}
+                                            onChange={handleDatePickerChange}
+                                            className="px-3 sm:px-4 py-2 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500 text-sm sm:text-base"
+                                        />
+                                    </div>
+                                )}
+                            </div>
+                            <button
+                                onClick={nextDay}
+                                className="px-3 sm:px-4 py-2 sm:py-2 bg-gray-100 active:bg-gray-200 rounded-lg font-medium transition-colors text-sm sm:text-base flex-shrink-0"
+                            >
+                                →
+                            </button>
+                        </div>
+                        
+                        {/* Daily Summary */}
+                        <div className="bg-gradient-to-r from-blue-50 to-purple-50 rounded-lg p-4">
+                            <div className="flex items-center justify-between">
+                                <div>
+                                    <p className="text-xs sm:text-sm text-gray-600">Daily Progress</p>
+                                    <p className="text-2xl sm:text-3xl font-bold text-gray-800">
+                                        {completedCount} / {totalCount}
+                                    </p>
+                                </div>
+                                <div className="text-right">
+                                    <p className="text-3xl sm:text-4xl font-bold text-blue-600">
+                                        {completionPercentage}%
+                                    </p>
+                                    <p className="text-xs sm:text-sm text-gray-600">Complete</p>
+                                </div>
+                            </div>
+                        </div>
+                    </div>
+
+                    {/* Habit Toggles */}
+                    <div className="space-y-3">
+                        {habits.map(habit => (
+                            <ToggleButton
+                                key={habit.id}
+                                habit={habit}
+                                completed={dayData.completions[habit.id] || false}
+                                note={dayData.notes[habit.id] || ''}
+                                onToggle={() => handleToggle(habit.id)}
+                                onNoteChange={(note) => handleNoteChange(habit.id, note)}
+                            />
+                        ))}
+                    </div>
+                </div>
+            );
+        };
+
+        // Analytics Dashboard Component
+        const AnalyticsDashboard = ({ habits }) => {
+            const [timeframe, setTimeframe] = useState('weekly'); // 'weekly' or 'monthly'
+            const [analytics, setAnalytics] = useState({});
+
+            // Calculate analytics when timeframe changes
+            useEffect(() => {
+                const today = new Date();
+                let startDate, endDate;
+
+                if (timeframe === 'weekly') {
+                    startDate = DateHelper.getWeekStart(today);
+                    endDate = DateHelper.getWeekEnd(today);
+                } else {
+                    startDate = DateHelper.getMonthStart(today);
+                    endDate = DateHelper.getMonthEnd(today);
+                }
+
+                const startStr = DateHelper.formatDate(startDate);
+                const endStr = DateHelper.formatDate(endDate);
+                const dateData = StorageHelper.loadDateRange(startStr, endStr);
+
+                const analyticsData = {};
+                habits.forEach(habit => {
+                    analyticsData[habit.id] = {
+                        completionRate: Analytics.calculateCompletionRate(habit.id, dateData),
+                        streak: Analytics.calculateStreak(habit.id, dateData),
+                        target: Analytics.calculateTargetAchievement(habit.id, habit.target, dateData)
+                    };
+                });
+
+                setAnalytics(analyticsData);
+            }, [timeframe, habits]);
+
+            return (
+                <div className="space-y-4 sm:space-y-6 pb-4">
+                    {/* Timeframe Selector */}
+                    <div className="bg-white rounded-xl sm:rounded-lg shadow-sm p-4">
+                        <h2 className="text-xl sm:text-2xl font-bold text-gray-800 mb-4">Analytics Dashboard</h2>
+                        <div className="flex space-x-2 sm:space-x-3">
+                            <button
+                                onClick={() => setTimeframe('weekly')}
+                                className={`flex-1 px-4 sm:px-6 py-2 sm:py-2 rounded-lg font-medium transition-colors text-sm sm:text-base ${
+                                    timeframe === 'weekly'
+                                        ? 'bg-blue-600 text-white'
+                                        : 'bg-gray-100 text-gray-700 active:bg-gray-200'
+                                }`}
+                            >
+                                Weekly
+                            </button>
+                            <button
+                                onClick={() => setTimeframe('monthly')}
+                                className={`flex-1 px-4 sm:px-6 py-2 sm:py-2 rounded-lg font-medium transition-colors text-sm sm:text-base ${
+                                    timeframe === 'monthly'
+                                        ? 'bg-blue-600 text-white'
+                                        : 'bg-gray-100 text-gray-700 active:bg-gray-200'
+                                }`}
+                            >
+                                Monthly
+                            </button>
+                        </div>
+                        <p className="text-xs sm:text-sm text-gray-600 mt-2">
+                            Showing data for current {timeframe === 'weekly' ? 'week' : 'month'}
+                        </p>
+                    </div>
+
+                    {/* Analytics Cards */}
+                    <div className="grid gap-3 sm:gap-4">
+                        {habits.map(habit => {
+                            const data = analytics[habit.id] || { completionRate: 0, streak: 0, target: { actual: 0, expected: 0, percentage: 0 } };
+                            const targetAchieved = data.target.percentage >= 100;
+                            
+                            return (
+                                <div key={habit.id} className="bg-white rounded-xl sm:rounded-lg shadow-sm p-4 sm:p-5">
+                                    <div className="flex items-center justify-between mb-4 gap-2">
+                                        <div className="flex items-center space-x-2 sm:space-x-3 flex-1 min-w-0">
+                                            <span className="text-2xl sm:text-3xl flex-shrink-0">{habit.icon}</span>
+                                            <h3 className="text-base sm:text-xl font-semibold text-gray-800 truncate">{habit.name}</h3>
+                                        </div>
+                                        {targetAchieved && (
+                                            <span className="px-2 sm:px-3 py-1 bg-green-100 text-green-800 rounded-full text-xs sm:text-sm font-medium flex-shrink-0">
+                                                🎯
+                                            </span>
+                                        )}
+                                    </div>
+
+                                    <div className="grid grid-cols-3 gap-2 sm:gap-4">
+                                        {/* Completion Rate */}
+                                        <div className="bg-blue-50 rounded-lg p-3 sm:p-4">
+                                            <p className="text-xs text-gray-600 mb-1">Completion</p>
+                                            <p className="text-xl sm:text-3xl font-bold text-blue-600">{data.completionRate}%</p>
+                                        </div>
+
+                                        {/* Current Streak */}
+                                        <div className="bg-orange-50 rounded-lg p-3 sm:p-4">
+                                            <p className="text-xs text-gray-600 mb-1">Streak</p>
+                                            <p className="text-xl sm:text-3xl font-bold text-orange-600">
+                                                {data.streak}<span className="text-xs sm:text-lg">d</span>
+                                            </p>
+                                        </div>
+
+                                        {/* Target Achievement */}
+                                        <div className={`rounded-lg p-3 sm:p-4 ${targetAchieved ? 'bg-green-50' : 'bg-purple-50'}`}>
+                                            <p className="text-xs text-gray-600 mb-1">Target</p>
+                                            <p className={`text-xl sm:text-3xl font-bold ${targetAchieved ? 'text-green-600' : 'text-purple-600'}`}>
+                                                {data.target.percentage}%
+                                            </p>
+                                            <p className="text-xs text-gray-500 mt-1">
+                                                {data.target.actual}/{data.target.expected}
+                                            </p>
+                                        </div>
+                                    </div>
+
+                                    {/* Progress Bar */}
+                                    <div className="mt-3 sm:mt-4">
+                                        <div className="w-full bg-gray-200 rounded-full h-2">
+                                            <div
+                                                className="bg-gradient-to-r from-blue-500 to-purple-600 h-2 rounded-full transition-all"
+                                                style={{ width: `${Math.min(data.completionRate, 100)}%` }}
+                                            />
+                                        </div>
+                                    </div>
+                                </div>
+                            );
+                        })}
+                    </div>
+
+                    {/* Overall Summary */}
+                    <div className="bg-gradient-to-r from-purple-100 to-blue-100 rounded-xl sm:rounded-lg p-4 sm:p-6">
+                        <h3 className="text-lg sm:text-xl font-bold text-gray-800 mb-4">
+                            {timeframe === 'weekly' ? 'Weekly' : 'Monthly'} Summary
+                        </h3>
+                        <div className="grid grid-cols-3 gap-3 sm:gap-4">
+                            <div>
+                                <p className="text-xs sm:text-sm text-gray-600">Avg. Complete</p>
+                                <p className="text-2xl sm:text-3xl font-bold text-purple-600">
+                                    {Object.values(analytics).length > 0
+                                        ? Math.round(
+                                            Object.values(analytics).reduce((sum, h) => sum + h.completionRate, 0) /
+                                            Object.values(analytics).length
+                                        )
+                                        : 0}%
+                                </p>
+                            </div>
+                            <div>
+                                <p className="text-xs sm:text-sm text-gray-600">On Track</p>
+                                <p className="text-2xl sm:text-3xl font-bold text-blue-600">
+                                    {Object.values(analytics).filter(h => h.target.percentage >= 100).length}/{habits.length}
+                                </p>
+                            </div>
+                            <div>
+                                <p className="text-xs sm:text-sm text-gray-600">Top Streak</p>
+                                <p className="text-2xl sm:text-3xl font-bold text-orange-600">
+                                    {Object.values(analytics).length > 0
+                                        ? Math.max(...Object.values(analytics).map(h => h.streak))
+                                        : 0}<span className="text-sm">d</span>
+                                </p>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            );
+        };
+
+        // Available icons for habits
+        const AVAILABLE_ICONS = [
+            '🏃', '🚴', '🏋️', '📞', '📚', '♟️', '⭐', '💪', '🧘', '🏊',
+            '🎯', '✍️', '🎨', '🎵', '🎸', '🎹', '🎤', '📝', '💻', '🖥️',
+            '📱', '🎮', '🏀', '⚽', '🎾', '🏐', '🏈', '⚾', '🥎', '🏓',
+            '🏸', '🥊', '🥋', '🤸', '🧗', '🚶', '🏃‍♀️', '🚴‍♀️', '🏊‍♀️', '🧘‍♀️',
+            '🍎', '🥗', '🥤', '💧', '🛌', '😴', '🧠', '❤️', '🎓', '📖',
+            '✅', '🔔', '⏰', '📅', '🗓️', '📊', '📈', '💰', '🎁', '🌟'
+        ];
+
+        // Icon Picker Component
+        const IconPicker = ({ currentIcon, onSelect, onClose }) => {
+            return (
+                <div 
+                    className="fixed inset-0 bg-black bg-opacity-50 flex items-end sm:items-center justify-center z-50 p-0 sm:p-4"
+                    onClick={onClose}
+                >
+                    <div 
+                        className="bg-white rounded-t-3xl sm:rounded-lg p-6 w-full sm:max-w-md sm:w-full max-h-[85vh] sm:max-h-96 overflow-y-auto custom-scrollbar"
+                        onClick={(e) => e.stopPropagation()}
+                    >
+                        <div className="flex items-center justify-between mb-4">
+                            <h3 className="text-lg font-semibold text-gray-800">Choose an Icon</h3>
+                            <button
+                                onClick={onClose}
+                                className="text-gray-500 hover:text-gray-700 text-2xl leading-none p-2"
+                            >
+                                ×
+                            </button>
+                        </div>
+                        <div className="grid grid-cols-6 sm:grid-cols-8 gap-2">
+                            {AVAILABLE_ICONS.map((icon, index) => (
+                                <button
+                                    key={index}
+                                    onClick={() => {
+                                        onSelect(icon);
+                                        onClose();
+                                    }}
+                                    className={`text-3xl sm:text-2xl p-3 sm:p-2 rounded-lg hover:bg-blue-100 active:bg-blue-200 transition-colors ${
+                                        currentIcon === icon ? 'bg-blue-200 ring-2 ring-blue-500' : 'bg-gray-50'
+                                    }`}
+                                >
+                                    {icon}
+                                </button>
+                            ))}
+                        </div>
+                        <button
+                            onClick={onClose}
+                            className="mt-4 w-full py-3 bg-gray-100 hover:bg-gray-200 active:bg-gray-300 rounded-lg font-medium transition-colors"
+                        >
+                            Cancel
+                        </button>
+                    </div>
+                </div>
+            );
+        };
+
+        // Objectives Manager Component
+        const ObjectivesManager = ({ habits, onHabitsChange }) => {
+            const [editingHabits, setEditingHabits] = useState([...habits]);
+            const [hasChanges, setHasChanges] = useState(false);
+            const [iconPickerOpen, setIconPickerOpen] = useState(null); // null or habitId
+
+            const handleTargetChange = (habitId, newTarget) => {
+                const updated = editingHabits.map(h => 
+                    h.id === habitId ? { ...h, target: parseInt(newTarget) || 0 } : h
+                );
+                setEditingHabits(updated);
+                setHasChanges(true);
+            };
+
+            const handleNameChange = (habitId, newName) => {
+                const updated = editingHabits.map(h => 
+                    h.id === habitId ? { ...h, name: newName } : h
+                );
+                setEditingHabits(updated);
+                setHasChanges(true);
+            };
+
+            const handleIconChange = (habitId, newIcon) => {
+                const updated = editingHabits.map(h => 
+                    h.id === habitId ? { ...h, icon: newIcon } : h
+                );
+                setEditingHabits(updated);
+                setHasChanges(true);
+            };
+
+            const handleAddHabit = () => {
+                const newHabit = {
+                    id: `habit_${Date.now()}`,
+                    name: 'New Habit',
+                    icon: '⭐',
+                    target: 3
+                };
+                setEditingHabits([...editingHabits, newHabit]);
+                setHasChanges(true);
+            };
+
+            const handleRemoveHabit = (habitId) => {
+                if (editingHabits.length <= 1) {
+                    alert('You must have at least one habit!');
+                    return;
+                }
+                if (confirm('Are you sure you want to remove this habit? All historical data will remain but won\'t be shown.')) {
+                    setEditingHabits(editingHabits.filter(h => h.id !== habitId));
+                    setHasChanges(true);
+                }
+            };
+
+            const handleSave = () => {
+                onHabitsChange(editingHabits);
+                setHasChanges(false);
+            };
+
+            const handleReset = () => {
+                setEditingHabits([...habits]);
+                setHasChanges(false);
+            };
+
+            return (
+                <div className="space-y-6">
+                    {/* Icon Picker Modal */}
+                    {iconPickerOpen && (
+                        <IconPicker
+                            currentIcon={editingHabits.find(h => h.id === iconPickerOpen)?.icon}
+                            onSelect={(icon) => handleIconChange(iconPickerOpen, icon)}
+                            onClose={() => setIconPickerOpen(null)}
+                        />
+                    )}
+
+                    <div className="bg-white rounded-lg shadow-sm p-4">
+                        <h2 className="text-2xl font-bold text-gray-800 mb-2">Manage Objectives</h2>
+                        <p className="text-gray-600 text-sm mb-4">
+                            Customize your habits, their weekly targets, and appearance.
+                        </p>
+                        
+                        {hasChanges && (
+                            <div className="bg-yellow-50 border border-yellow-200 rounded-lg p-3 mb-4">
+                                <p className="text-yellow-800 text-sm font-medium">
+                                    ⚠️ You have unsaved changes
+                                </p>
+                            </div>
+                        )}
+                    </div>
+
+                    <div className="space-y-3">
+                        {editingHabits.map((habit, index) => (
+                            <div key={habit.id} className="bg-white rounded-lg shadow-sm p-4 border-2 border-gray-200">
+                                <div className="flex items-start justify-between mb-3">
+                                    <h3 className="font-semibold text-gray-700">Habit #{index + 1}</h3>
+                                    <button
+                                        onClick={() => handleRemoveHabit(habit.id)}
+                                        className="text-red-500 hover:text-red-700 text-sm"
+                                    >
+                                        🗑️ Remove
+                                    </button>
+                                </div>
+                                
+                                <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                                    <div>
+                                        <label className="block text-sm font-medium text-gray-700 mb-1">
+                                            Icon
+                                        </label>
+                                        <button
+                                            onClick={() => setIconPickerOpen(habit.id)}
+                                            className="w-full px-3 py-2 border-2 border-gray-300 rounded-lg hover:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500 text-4xl text-center bg-gray-50 hover:bg-blue-50 transition-colors"
+                                        >
+                                            {habit.icon}
+                                        </button>
+                                        <p className="text-xs text-gray-500 text-center mt-1">Click to change</p>
+                                    </div>
+                                    
+                                    <div className="md:col-span-2">
+                                        <label className="block text-sm font-medium text-gray-700 mb-1">
+                                            Habit Name
+                                        </label>
+                                        <input
+                                            type="text"
+                                            value={habit.name}
+                                            onChange={(e) => handleNameChange(habit.id, e.target.value)}
+                                            className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500"
+                                            placeholder="e.g., Running"
+                                        />
+                                    </div>
+                                    
+                                    <div className="md:col-span-3">
+                                        <label className="block text-sm font-medium text-gray-700 mb-1">
+                                            Weekly Target (times per week)
+                                        </label>
+                                        <div className="flex items-center space-x-3">
+                                            <input
+                                                type="range"
+                                                min="1"
+                                                max="7"
+                                                value={habit.target}
+                                                onChange={(e) => handleTargetChange(habit.id, e.target.value)}
+                                                className="flex-1"
+                                            />
+                                            <span className="text-2xl font-bold text-blue-600 min-w-[3rem] text-center">
+                                                {habit.target}x
+                                            </span>
+                                        </div>
+                                        <p className="text-xs text-gray-500 mt-1">
+                                            Target: {habit.target} {habit.target === 1 ? 'time' : 'times'} per week
+                                        </p>
+                                    </div>
+                                </div>
+                            </div>
+                        ))}
+                    </div>
+
+                    <div className="bg-white rounded-lg shadow-sm p-4">
+                        <button
+                            onClick={handleAddHabit}
+                            className="w-full py-3 border-2 border-dashed border-gray-300 rounded-lg text-gray-600 hover:border-blue-500 hover:text-blue-600 transition-colors font-medium"
+                        >
+                            + Add New Habit
+                        </button>
+                    </div>
+
+                    {hasChanges && (
+                        <div className="bg-white rounded-lg shadow-sm p-4 flex space-x-3">
+                            <button
+                                onClick={handleSave}
+                                className="flex-1 py-3 bg-blue-600 hover:bg-blue-700 text-white rounded-lg font-medium transition-colors"
+                            >
+                                💾 Save Changes
+                            </button>
+                            <button
+                                onClick={handleReset}
+                                className="flex-1 py-3 bg-gray-100 hover:bg-gray-200 text-gray-700 rounded-lg font-medium transition-colors"
+                            >
+                                ↩️ Discard Changes
+                            </button>
+                        </div>
+                    )}
+                </div>
+            );
+        };
+
+        // Summary Report Component
+        const SummaryReport = ({ habits }) => {
+            const [timeframe, setTimeframe] = useState('week'); // 'week', 'month', 'year'
+            const [summary, setSummary] = useState({});
+
+            useEffect(() => {
+                const today = new Date();
+                let startDate, endDate;
+
+                if (timeframe === 'week') {
+                    startDate = DateHelper.getWeekStart(today);
+                    endDate = DateHelper.getWeekEnd(today);
+                } else if (timeframe === 'month') {
+                    startDate = DateHelper.getMonthStart(today);
+                    endDate = DateHelper.getMonthEnd(today);
+                } else {
+                    // Year
+                    startDate = new Date(today.getFullYear(), 0, 1);
+                    endDate = new Date(today.getFullYear(), 11, 31);
+                }
+
+                const startStr = DateHelper.formatDate(startDate);
+                const endStr = DateHelper.formatDate(endDate);
+                const dateData = StorageHelper.loadDateRange(startStr, endStr);
+
+                // Calculate summary for each habit
+                const summaryData = {
+                    dateRange: `${startDate.toLocaleDateString()} - ${endDate.toLocaleDateString()}`,
+                    totalDays: Object.keys(dateData).length,
+                    habits: {}
+                };
+
+                habits.forEach(habit => {
+                    const completedDates = Object.keys(dateData).filter(date => {
+                        const dayData = dateData[date];
+                        const completions = dayData.completions || dayData;
+                        return completions[habit.id];
+                    });
+
+                    const notesWithContent = Object.keys(dateData).filter(date => {
+                        const dayData = dateData[date];
+                        return dayData.notes && dayData.notes[habit.id];
+                    }).map(date => ({
+                        date,
+                        note: dateData[date].notes[habit.id]
+                    }));
+
+                    summaryData.habits[habit.id] = {
+                        completedCount: completedDates.length,
+                        completedDates: completedDates,
+                        notes: notesWithContent,
+                        completionRate: Math.round((completedDates.length / summaryData.totalDays) * 100) || 0
+                    };
+                });
+
+                setSummary(summaryData);
+            }, [timeframe, habits]);
+
+            return (
+                <div className="space-y-6">
+                    <div className="bg-white rounded-lg shadow-sm p-4">
+                        <h2 className="text-2xl font-bold text-gray-800 mb-4">Activity Summary</h2>
+                        <div className="flex space-x-3">
+                            <button
+                                onClick={() => setTimeframe('week')}
+                                className={`px-6 py-2 rounded-lg font-medium transition-colors ${
+                                    timeframe === 'week'
+                                        ? 'bg-blue-600 text-white'
+                                        : 'bg-gray-100 text-gray-700 hover:bg-gray-200'
+                                }`}
+                            >
+                                This Week
+                            </button>
+                            <button
+                                onClick={() => setTimeframe('month')}
+                                className={`px-6 py-2 rounded-lg font-medium transition-colors ${
+                                    timeframe === 'month'
+                                        ? 'bg-blue-600 text-white'
+                                        : 'bg-gray-100 text-gray-700 hover:bg-gray-200'
+                                }`}
+                            >
+                                This Month
+                            </button>
+                            <button
+                                onClick={() => setTimeframe('year')}
+                                className={`px-6 py-2 rounded-lg font-medium transition-colors ${
+                                    timeframe === 'year'
+                                        ? 'bg-blue-600 text-white'
+                                        : 'bg-gray-100 text-gray-700 hover:bg-gray-200'
+                                }`}
+                            >
+                                This Year
+                            </button>
+                        </div>
+                        {summary.dateRange && (
+                            <p className="text-sm text-gray-600 mt-2">
+                                📅 {summary.dateRange} ({summary.totalDays} days)
+                            </p>
+                        )}
+                    </div>
+
+                    {habits.map(habit => {
+                        const habitData = summary.habits?.[habit.id] || { completedCount: 0, completedDates: [], notes: [], completionRate: 0 };
+                        
+                        return (
+                            <div key={habit.id} className="bg-white rounded-lg shadow-sm p-5">
+                                <div className="flex items-center space-x-3 mb-4">
+                                    <span className="text-3xl">{habit.icon}</span>
+                                    <div>
+                                        <h3 className="text-xl font-semibold text-gray-800">{habit.name}</h3>
+                                        <p className="text-sm text-gray-500">
+                                            Completed {habitData.completedCount} {habitData.completedCount === 1 ? 'time' : 'times'} 
+                                            ({habitData.completionRate}% of days)
+                                        </p>
+                                    </div>
+                                </div>
+
+                                {habitData.completedDates.length > 0 && (
+                                    <div className="mb-4">
+                                        <h4 className="text-sm font-semibold text-gray-700 mb-2">Completed on:</h4>
+                                        <div className="flex flex-wrap gap-2">
+                                            {habitData.completedDates.map(date => (
+                                                <span key={date} className="px-2 py-1 bg-green-100 text-green-700 rounded text-xs">
+                                                    {new Date(date).toLocaleDateString('en-US', { month: 'short', day: 'numeric' })}
+                                                </span>
+                                            ))}
+                                        </div>
+                                    </div>
+                                )}
+
+                                {habitData.notes.length > 0 && (
+                                    <div>
+                                        <h4 className="text-sm font-semibold text-gray-700 mb-2">📝 Notes:</h4>
+                                        <div className="space-y-2">
+                                            {habitData.notes.map(({ date, note }) => (
+                                                <div key={date} className="bg-blue-50 rounded p-3">
+                                                    <p className="text-xs text-gray-500 mb-1">
+                                                        {new Date(date).toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric' })}
+                                                    </p>
+                                                    <p className="text-sm text-gray-700">{note}</p>
+                                                </div>
+                                            ))}
+                                        </div>
+                                    </div>
+                                )}
+
+                                {habitData.completedCount === 0 && (
+                                    <p className="text-gray-400 text-sm italic">No activity recorded in this period</p>
+                                )}
+                            </div>
+                        );
+                    })}
+
+                    {summary.totalDays === 0 && (
+                        <div className="bg-gray-50 rounded-lg p-8 text-center">
+                            <p className="text-gray-500">No data available for the selected period</p>
+                        </div>
+                    )}
+                </div>
+            );
+        };
+        const HabitTrackerApp = () => {
+            const [activeTab, setActiveTab] = useState('daily'); // 'daily', 'analytics', 'objectives', 'summary'
+            const [currentDate, setCurrentDate] = useState(new Date());
+            const [habits, setHabits] = useState(loadHabits());
+
+            const handleHabitsChange = (newHabits) => {
+                setHabits(newHabits);
+                saveHabits(newHabits);
+            };
+
+            return (
+                <div className="min-h-screen bg-gradient-to-br from-blue-50 to-purple-50 p-2 sm:p-4">
+                    <div className="max-w-4xl mx-auto">
+                        {/* Header */}
+                        <div className="bg-white rounded-xl sm:rounded-lg shadow-lg p-4 sm:p-6 mb-4 sm:mb-6">
+                            <h1 className="text-2xl sm:text-4xl font-bold text-transparent bg-clip-text bg-gradient-to-r from-blue-600 to-purple-600">
+                                Habit Tracker
+                            </h1>
+                            <p className="text-gray-600 mt-1 sm:mt-2 text-sm sm:text-base">
+                                Track your daily habits and visualize your progress
+                            </p>
+                        </div>
+
+                        {/* Tab Navigation */}
+                        <div className="bg-white rounded-xl sm:rounded-lg shadow-sm p-2 mb-4 sm:mb-6 grid grid-cols-2 md:grid-cols-4 gap-2">
+                            <button
+                                onClick={() => setActiveTab('daily')}
+                                className={`py-3 px-2 sm:px-4 rounded-lg font-medium transition-colors text-sm sm:text-base ${
+                                    activeTab === 'daily'
+                                        ? 'bg-gradient-to-r from-blue-600 to-purple-600 text-white'
+                                        : 'bg-gray-50 text-gray-700 active:bg-gray-100'
+                                }`}
+                            >
+                                <span className="hidden sm:inline">📅 Daily</span>
+                                <span className="sm:hidden">📅</span>
+                            </button>
+                            <button
+                                onClick={() => setActiveTab('objectives')}
+                                className={`py-3 px-2 sm:px-4 rounded-lg font-medium transition-colors text-sm sm:text-base ${
+                                    activeTab === 'objectives'
+                                        ? 'bg-gradient-to-r from-blue-600 to-purple-600 text-white'
+                                        : 'bg-gray-50 text-gray-700 active:bg-gray-100'
+                                }`}
+                            >
+                                <span className="hidden sm:inline">🎯 Objectives</span>
+                                <span className="sm:hidden">🎯</span>
+                            </button>
+                            <button
+                                onClick={() => setActiveTab('analytics')}
+                                className={`py-3 px-2 sm:px-4 rounded-lg font-medium transition-colors text-sm sm:text-base ${
+                                    activeTab === 'analytics'
+                                        ? 'bg-gradient-to-r from-blue-600 to-purple-600 text-white'
+                                        : 'bg-gray-50 text-gray-700 active:bg-gray-100'
+                                }`}
+                            >
+                                <span className="hidden sm:inline">📊 Analytics</span>
+                                <span className="sm:hidden">📊</span>
+                            </button>
+                            <button
+                                onClick={() => setActiveTab('summary')}
+                                className={`py-3 px-2 sm:px-4 rounded-lg font-medium transition-colors text-sm sm:text-base ${
+                                    activeTab === 'summary'
+                                        ? 'bg-gradient-to-r from-blue-600 to-purple-600 text-white'
+                                        : 'bg-gray-50 text-gray-700 active:bg-gray-100'
+                                }`}
+                            >
+                                <span className="hidden sm:inline">📋 Summary</span>
+                                <span className="sm:hidden">📋</span>
+                            </button>
+                        </div>
+
+                        {/* Content */}
+                        {activeTab === 'daily' && (
+                            <DailyTracker 
+                                currentDate={currentDate} 
+                                onDateChange={setCurrentDate}
+                                habits={habits}
+                            />
+                        )}
+                        {activeTab === 'analytics' && (
+                            <AnalyticsDashboard habits={habits} />
+                        )}
+                        {activeTab === 'objectives' && (
+                            <ObjectivesManager 
+                                habits={habits}
+                                onHabitsChange={handleHabitsChange}
+                            />
+                        )}
+                        {activeTab === 'summary' && (
+                            <SummaryReport habits={habits} />
+                        )}
+
+                        {/* Footer */}
+                        <div className="mt-6 sm:mt-8 text-center text-gray-500 text-xs sm:text-sm pb-4">
+                            <p>Your data is saved locally in your browser</p>
+                        </div>
+                    </div>
+                </div>
+            );
+        };
+
+        // Render the app
+        ReactDOM.render(<HabitTrackerApp />, document.getElementById('root'));
+    </script>
+</body>
+</html>
